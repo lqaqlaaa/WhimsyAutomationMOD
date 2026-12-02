@@ -161,12 +161,20 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
         if (input.isEmpty()) return;
         ItemEnchantments enchantments = getStackEnchantments(input);
         List<ItemStack> plan = new ArrayList<>();
+        List<ItemStack> previousPlan = new ArrayList<>();
         // In manual mode the visible output slots are only a preview of the
         // input enchantments, not stored items. Do not copy those preview books
         // into the persistent output plan or a one-shot extraction duplicates them.
+        // In persistent mode these ItemStacks are only bounded API projections;
+        // previousPlan is retained so we can apply the new output as a delta to
+        // the authoritative long counts instead of overwriting them with the
+        // projected count (which may be only 1 or 99).
         if (persistentOutputMode) {
-            for (int slot = OUTPUT_START; slot < inventory.getSlots(); slot++)
-                plan.add(inventory.getStackInSlot(slot).copy());
+            for (int slot = OUTPUT_START; slot < inventory.getSlots(); slot++) {
+                ItemStack current = inventory.getStackInSlot(slot).copy();
+                previousPlan.add(current);
+                plan.add(current.copy());
+            }
         }
         if (!enchantments.isEmpty()) {
             if (combinedOutput) addToOutputPlan(plan, createCombinedBook(enchantments));
@@ -191,8 +199,38 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
         internalInventoryUpdate = true;
         try {
             inventory.resize(OUTPUT_START + Math.max(PAGE_SIZE * 10, plan.size()));
-            for (int slot = OUTPUT_START; slot < inventory.getSlots(); slot++)
-                inventory.setStackInSlot(slot, slot - OUTPUT_START < plan.size() ? plan.get(slot - OUTPUT_START) : ItemStack.EMPTY);
+            if (persistentOutputMode) {
+                // Validate the complete delta before mutating any stored output.
+                // Existing stacks may contain more than the 99-item API projection.
+                for (int i = 0; i < plan.size(); i++) {
+                    ItemStack before = i < previousPlan.size() ? previousPlan.get(i) : ItemStack.EMPTY;
+                    ItemStack after = plan.get(i);
+                    if (before.isEmpty()) continue;
+                    if (after.isEmpty() || !ItemStack.isSameItemSameComponents(before, after)) return;
+                    long delta = (long) after.getCount() - before.getCount();
+                    if (delta < 0L || delta > 0L
+                            && inventory.getStoredCount(OUTPUT_START + i) > Long.MAX_VALUE - delta) return;
+                }
+
+                for (int i = 0; i < plan.size(); i++) {
+                    ItemStack before = i < previousPlan.size() ? previousPlan.get(i) : ItemStack.EMPTY;
+                    ItemStack after = plan.get(i);
+                    int slot = OUTPUT_START + i;
+                    if (before.isEmpty()) {
+                        if (!after.isEmpty()) inventory.setStoredStack(slot, after, after.getCount());
+                    } else {
+                        long delta = (long) after.getCount() - before.getCount();
+                        if (delta > 0L) {
+                            ItemStack template = inventory.getStoredTemplate(slot);
+                            inventory.setStoredStack(slot, template, inventory.getStoredCount(slot) + delta);
+                        }
+                    }
+                }
+            } else {
+                for (int slot = OUTPUT_START; slot < inventory.getSlots(); slot++)
+                    inventory.setStackInSlot(slot, slot - OUTPUT_START < plan.size()
+                            ? plan.get(slot - OUTPUT_START) : ItemStack.EMPTY);
+            }
             inventory.setStackInSlot(0, ItemStack.EMPTY);
             persistentOutputMode = true;
         } finally { internalInventoryUpdate = false; }
@@ -634,9 +672,10 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
     public boolean canConsumeGeneratedBook(int outputSlot, ItemStack book) {
         if (outputSlot < OUTPUT_START || outputSlot >= inventory.getSlots()
                 || book.isEmpty() || !book.is(Items.ENCHANTED_BOOK)) return false;
-        ItemStack currentOutput = inventory.getStackInSlot(outputSlot);
+        ItemStack currentOutput = inventory.getStoredTemplate(outputSlot);
+        long storedOutputCount = inventory.getStoredCount(outputSlot);
         if (currentOutput.isEmpty() || !ItemStack.isSameItemSameComponents(currentOutput, book)
-                || book.getCount() > currentOutput.getCount()) return false;
+                || book.getCount() > storedOutputCount) return false;
         ItemEnchantments available = getStackEnchantments(inventory.getStackInSlot(0));
         ItemEnchantments requested = book.getOrDefault(DataComponents.STORED_ENCHANTMENTS, ItemEnchantments.EMPTY);
         if (requested.isEmpty()) return false;
@@ -655,6 +694,17 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
 
     private boolean removeGeneratedBook(int outputSlot, ItemStack book, boolean outputAlreadyExtracted) {
         if (level == null || level.isClientSide || book.isEmpty()) return false;
+        ItemStack outputTemplate = ItemStack.EMPTY;
+        long remainingOutputCount = 0L;
+        if (!outputAlreadyExtracted) {
+            if (outputSlot < OUTPUT_START || outputSlot >= inventory.getSlots()) return false;
+            outputTemplate = inventory.getStoredTemplate(outputSlot);
+            long storedOutputCount = inventory.getStoredCount(outputSlot);
+            if (outputTemplate.isEmpty()
+                    || !ItemStack.isSameItemSameComponents(outputTemplate, book)
+                    || book.getCount() > storedOutputCount) return false;
+            remainingOutputCount = storedOutputCount - book.getCount();
+        }
         ItemStack input = inventory.getStackInSlot(0);
         if (input.isEmpty()) return false;
         ItemEnchantments current = getStackEnchantments(input);
@@ -689,9 +739,7 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
                 inventory.setStackInSlot(0, input);
             }
             if (!outputAlreadyExtracted) {
-                ItemStack remainingOutput = inventory.getStackInSlot(outputSlot).copy();
-                remainingOutput.shrink(book.getCount());
-                inventory.setStackInSlot(outputSlot, remainingOutput);
+                inventory.setStoredStack(outputSlot, outputTemplate, remainingOutputCount);
             }
         } finally {
             internalInventoryUpdate = false;
