@@ -80,9 +80,19 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
         if (autoMode == enabled) return;
         autoMode = enabled;
         if (enabled) {
-            internalInventoryUpdate = true;
-            for (int slot = OUTPUT_START; slot < inventory.getSlots(); slot++) inventory.setStackInSlot(slot, ItemStack.EMPTY);
-            internalInventoryUpdate = false;
+            // Generated preview slots are virtual and may be cleared when switching
+            // to durable output mode. Existing durable outputs are real items and
+            // must survive an automatic-mode toggle.
+            if (!persistentOutputMode) {
+                internalInventoryUpdate = true;
+                try {
+                    for (int slot = OUTPUT_START; slot < inventory.getSlots(); slot++) {
+                        inventory.setStackInSlot(slot, ItemStack.EMPTY);
+                    }
+                } finally {
+                    internalInventoryUpdate = false;
+                }
+            }
             persistentOutputMode = true;
         } else if (!hasStoredOutputs()) {
             persistentOutputMode = false;
