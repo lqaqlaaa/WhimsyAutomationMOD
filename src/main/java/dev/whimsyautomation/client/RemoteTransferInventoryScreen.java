@@ -34,6 +34,8 @@ public final class RemoteTransferInventoryScreen extends Screen {
     private final UUID memberId;
     private final ListTag slots;
     private final boolean available;
+    private final boolean truncated;
+    private final int totalSlots;
     private final String blockId;
     private final boolean furnaceLayout;
     private final boolean deconstructionLayout;
@@ -64,6 +66,8 @@ public final class RemoteTransferInventoryScreen extends Screen {
         CompoundTag inventory = snapshot.getCompound("Inventory");
         this.memberId = inventory.hasUUID("Member") ? inventory.getUUID("Member") : null;
         this.available = inventory.getBoolean("Available");
+        this.truncated = inventory.getBoolean("Truncated");
+        this.totalSlots = inventory.getInt("TotalSlots");
         this.blockId = inventory.getString("Block");
         this.furnaceLayout = blockId.equals("minecraft:furnace")
                 || blockId.equals("minecraft:blast_furnace") || blockId.equals("minecraft:smoker");
@@ -246,7 +250,8 @@ public final class RemoteTransferInventoryScreen extends Screen {
         if (id.isBlank()) return ItemStack.EMPTY;
         try {
             var item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.parse(id)).orElse(Items.BARRIER);
-            return new ItemStack(item, Math.max(1, slot.getInt("Count")));
+            long count = Math.max(1L, Math.min(99L, slot.getLong("Count")));
+            return new ItemStack(item, (int) count);
         } catch (RuntimeException ignored) {
             return new ItemStack(Items.BARRIER);
         }
@@ -276,10 +281,12 @@ public final class RemoteTransferInventoryScreen extends Screen {
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         g.fill(0, 0, width, height, 0xFF101722);
         g.drawCenteredString(font, "工作方块库存槽位", width / 2, 16, 0xFFFFFFFF);
-        g.drawCenteredString(font, available
-                        ? "完整存储可用 · 蓝框输入 / 绿框输出"
-                        : "该方块当前没有可读取的 ItemHandler 库存接口。",
-                width / 2, 30, available ? 0xFFD0D9E5 : 0xFFFF9A8B);
+        String inventoryStatus = !available
+                ? "该方块当前没有可读取的 ItemHandler 库存接口。"
+                : truncated ? "库存接口可用 · 当前显示前 " + slots.size() + " / " + totalSlots + " 格（已达安全快照上限）"
+                : "完整存储可用 · 蓝框输入 / 绿框输出";
+        g.drawCenteredString(font, inventoryStatus, width / 2, 30,
+                available ? 0xFFD0D9E5 : 0xFFFF9A8B);
 
         g.fill(panelX, panelY, panelX + PANEL_WIDTH, panelY + panelHeight, 0xFF192638);
         g.renderOutline(panelX, panelY, PANEL_WIDTH, panelHeight, 0xFF58718F);
@@ -302,7 +309,20 @@ public final class RemoteTransferInventoryScreen extends Screen {
             ItemStack stack = slotStack(slot);
             if (!stack.isEmpty()) {
                 g.renderItem(stack, x + 1, y + 1);
-                g.renderItemDecorations(font, stack, x + 1, y + 1);
+                long storedCount = Math.max(0L, slot.getLong("Count"));
+                if (storedCount > 1L) {
+                    String countLabel = storedCount > 999999L
+                            ? String.format(java.util.Locale.ROOT, "%.1fM", storedCount / 1000000.0)
+                            : storedCount > 9999L
+                                    ? String.format(java.util.Locale.ROOT, "%.1fK", storedCount / 1000.0)
+                                    : Long.toString(storedCount);
+                    float scale = Math.min(1.0F, 16.0F / Math.max(1, font.width(countLabel)));
+                    g.pose().pushPose();
+                    g.pose().translate(x + 17.0F, y + 17.0F, 200.0F);
+                    g.pose().scale(scale, scale, 1.0F);
+                    g.drawString(font, countLabel, -font.width(countLabel), -font.lineHeight, 0xFFFFFFFF, true);
+                    g.pose().popPose();
+                }
             }
             String slotNumber = Integer.toString(index + 1);
             // Scale the index to a fixed width so even 4+ digit indices stay inside this slot.

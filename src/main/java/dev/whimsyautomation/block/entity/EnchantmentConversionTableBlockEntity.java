@@ -88,7 +88,7 @@ public final class EnchantmentConversionTableBlockEntity extends BlockEntity imp
     }
     @Override public int getSideMode(Direction side) { return sideModes[side.ordinal()]; }
     @Override public boolean isFaceColorDisplayEnabled() { return faceColorDisplayEnabled; }
-    @Override public void setFaceColorDisplayEnabled(boolean enabled) { faceColorDisplayEnabled = enabled; }
+    @Override public void setFaceColorDisplayEnabled(boolean enabled) { if (faceColorDisplayEnabled == enabled) return; faceColorDisplayEnabled = enabled; setChanged(); if (level != null) level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3); }
     @Override public void setSideModeForDisplay(Direction side, int mode) {
         sideModes[side.ordinal()] = Math.max(0, Math.min(2, mode));
     }
@@ -192,11 +192,13 @@ public final class EnchantmentConversionTableBlockEntity extends BlockEntity imp
         tag.putBoolean("AutoMode", autoMode);
         tag.putInt("CopyCount", copyCount);
         tag.putIntArray("SideModes", sideModes);
+        tag.putBoolean("FaceColorDisplayEnabled", faceColorDisplayEnabled);
     }
 
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
+        faceColorDisplayEnabled = !tag.contains("FaceColorDisplayEnabled") || tag.getBoolean("FaceColorDisplayEnabled");
         autoMode = tag.getBoolean("AutoMode");
         copyCount = Math.max(1, Math.min(MAX_COPY_COUNT, tag.contains("CopyCount") ? tag.getInt("CopyCount") : 64));
         int[] savedSideModes = tag.getIntArray("SideModes");

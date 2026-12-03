@@ -34,6 +34,7 @@ public final class RemoteTransferFilterScreen extends Screen {
     private int gridX, filterY, inventoryX, inventoryY;
     private int lastPaintedInventory = -1, lastPaintedFilter = -1;
     private boolean painting;
+    private int paintMode;
 
     public RemoteTransferFilterScreen(Screen parent, UUID networkId, UUID workstationId,
                                       List<Integer> workstationSlots, RemoteTransferNetworkData.Filter filter,
@@ -137,14 +138,14 @@ public final class RemoteTransferFilterScreen extends Screen {
             }
             for (int i = 0; i < PAGE_SIZE; i++) {
                 String entry = entries.get(p * PAGE_SIZE + i);
+                if (entry.isBlank()) continue;
                 if (!encoded.toString().endsWith("|")) encoded.append(',');
-                String stored = entry.isBlank() ? EMPTY_MARKER : entry;
-                encoded.append(Base64.getEncoder().encodeToString(stored.getBytes(StandardCharsets.UTF_8)));
-                saved.add(stored);
+                encoded.append(Base64.getEncoder().encodeToString(entry.getBytes(StandardCharsets.UTF_8)));
+                saved.add(entry);
             }
         }
         RemoteTransferNetworkData.Filter updated = new RemoteTransferNetworkData.Filter(mode, true,
-                saved, !saved.isEmpty(), !matchDurability, !matchNbt, matchTags);
+                saved, saved.stream().anyMatch(entry -> !PAGE_MARKER.equals(entry)), !matchDurability, !matchNbt, matchTags);
         for (int slot : workstationSlots) {
             PacketDistributor.sendToServer(new RemoteTransferActionPayload(23, networkId, workstationId, null,
                     slot, encoded.toString()));
@@ -247,22 +248,13 @@ public final class RemoteTransferFilterScreen extends Screen {
             int filterIndex = filterIndexAt(mouseX, mouseY);
             if (filterIndex >= 0) {
                 removeAt(filterIndex);
-                return true;
-            }
-        }
-        if (button == 1 && hasShiftDown()) {
-            int filterIndex = filterIndexAt(mouseX, mouseY);
-            if (filterIndex >= 0) {
-                removeAt(filterIndex);
-                painting = true;
-                lastPaintedFilter = filterIndex;
+                if (hasShiftDown()) { painting = true; paintMode = 2; lastPaintedFilter = filterIndex; }
                 return true;
             }
             int inventoryIndex = inventoryIndexAt(mouseX, mouseY);
             if (inventoryIndex >= 0) {
                 addFromInventory(inventoryIndex);
-                painting = true;
-                lastPaintedInventory = inventoryIndex;
+                if (hasShiftDown()) { painting = true; paintMode = 1; lastPaintedInventory = inventoryIndex; }
                 return true;
             }
         }
@@ -271,16 +263,19 @@ public final class RemoteTransferFilterScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-        if (painting && button == 1 && hasShiftDown()) {
-            int filterIndex = filterIndexAt(mouseX, mouseY);
-            if (filterIndex >= 0 && filterIndex != lastPaintedFilter) {
-                removeAt(filterIndex);
-                lastPaintedFilter = filterIndex;
-            }
-            int inventoryIndex = inventoryIndexAt(mouseX, mouseY);
-            if (inventoryIndex >= 0 && inventoryIndex != lastPaintedInventory) {
-                addFromInventory(inventoryIndex);
-                lastPaintedInventory = inventoryIndex;
+        if (painting && button == 0 && hasShiftDown()) {
+            if (paintMode == 2) {
+                int filterIndex = filterIndexAt(mouseX, mouseY);
+                if (filterIndex >= 0 && filterIndex != lastPaintedFilter) {
+                    removeAt(filterIndex);
+                    lastPaintedFilter = filterIndex;
+                }
+            } else if (paintMode == 1) {
+                int inventoryIndex = inventoryIndexAt(mouseX, mouseY);
+                if (inventoryIndex >= 0 && inventoryIndex != lastPaintedInventory) {
+                    addFromInventory(inventoryIndex);
+                    lastPaintedInventory = inventoryIndex;
+                }
             }
             return true;
         }
@@ -289,8 +284,9 @@ public final class RemoteTransferFilterScreen extends Screen {
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (button == 1) {
+        if (button == 0) {
             painting = false;
+            paintMode = 0;
             lastPaintedInventory = -1;
             lastPaintedFilter = -1;
         }

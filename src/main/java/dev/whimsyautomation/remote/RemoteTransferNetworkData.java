@@ -30,6 +30,11 @@ import java.util.UUID;
  */
 public final class RemoteTransferNetworkData extends SavedData {
     private static final String DATA_NAME = "whimsy_automation_remote_transfer_networks";
+    private static final int MAX_NETWORKS_PER_OWNER = 32;
+    private static final int MAX_MEMBERS_PER_NETWORK = 64;
+    private static final int MAX_CONNECTIONS_PER_NETWORK = 256;
+    private static final int MAX_SLOT_BINDINGS_PER_NETWORK = 512;
+    private static final int MAX_SLOT_FILTERS_PER_NETWORK = 4096;
     private static final Factory<RemoteTransferNetworkData> FACTORY =
             new Factory<>(RemoteTransferNetworkData::new, RemoteTransferNetworkData::load, DataFixTypes.LEVEL);
 
@@ -50,6 +55,8 @@ public final class RemoteTransferNetworkData extends SavedData {
     public Network createNetwork(UUID owner, String name) {
         String normalized = normalizeName(name);
         if (normalized.isEmpty()) throw new IllegalArgumentException("Network name cannot be empty");
+        long ownedNetworks = networks.values().stream().filter(network -> network.owner().equals(owner)).count();
+        if (ownedNetworks >= MAX_NETWORKS_PER_OWNER) return null;
         Network network = new Network(UUID.randomUUID(), owner, normalized);
         networks.put(network.id(), network);
         setDirty();
@@ -75,7 +82,8 @@ public final class RemoteTransferNetworkData extends SavedData {
 
     public boolean addMember(UUID networkId, Endpoint endpoint) {
         Network network = networks.get(networkId);
-        if (network == null || network.members().stream().anyMatch(member ->
+        if (network == null || network.members().size() >= MAX_MEMBERS_PER_NETWORK
+                || network.members().stream().anyMatch(member ->
                 member.dimension().equals(endpoint.dimension()) && member.pos().equals(endpoint.pos()) && member.kind() == endpoint.kind() && member.slotIndex() == endpoint.slotIndex() && Objects.equals(member.face(), endpoint.face()))) return false;
         network.members().add(endpoint);
         setDirty();
@@ -108,7 +116,10 @@ public final class RemoteTransferNetworkData extends SavedData {
     public boolean setSlotFilter(UUID networkId, UUID workstation, int slot, Filter filter) {
         Network network = networks.get(networkId);
         if (network == null || workstation == null || slot < 0 || filter == null) return false;
-        network.slotFilters().put(Network.slotFilterKey(workstation, slot), filter);
+        String key = Network.slotFilterKey(workstation, slot);
+        if (!network.slotFilters().containsKey(key)
+                && network.slotFilters().size() >= MAX_SLOT_FILTERS_PER_NETWORK) return false;
+        network.slotFilters().put(key, filter);
         setDirty();
         return true;
     }
@@ -121,7 +132,7 @@ public final class RemoteTransferNetworkData extends SavedData {
 
     public boolean addSlotBinding(UUID networkId, SlotBinding binding) {
         Network network = networks.get(networkId);
-        if (network == null) return false;
+        if (network == null || network.slotBindings().size() >= MAX_SLOT_BINDINGS_PER_NETWORK) return false;
         boolean workstationExists = network.members().stream().anyMatch(m -> m.id().equals(binding.workstationMember()));
         boolean targetExists = network.members().stream().anyMatch(m -> m.id().equals(binding.targetMember()));
         if (!workstationExists || !targetExists || binding.workstationMember().equals(binding.targetMember())
@@ -194,7 +205,8 @@ public final class RemoteTransferNetworkData extends SavedData {
 
     public boolean addConnection(UUID networkId, Connection connection) {
         Network network = networks.get(networkId);
-        if (network == null || network.connections().stream().anyMatch(existing -> existing.id().equals(connection.id())))
+        if (network == null || network.connections().size() >= MAX_CONNECTIONS_PER_NETWORK
+                || network.connections().stream().anyMatch(existing -> existing.id().equals(connection.id())))
             return false;
         boolean sourceExists = network.members().stream().anyMatch(member -> member.id().equals(connection.sourceMember()));
         boolean targetExists = network.members().stream().anyMatch(member -> member.id().equals(connection.targetMember()));
@@ -263,8 +275,14 @@ public final class RemoteTransferNetworkData extends SavedData {
                 link.putBoolean("LineVisible", connection.lineVisible());
                 link.putString("InputFilterMode", connection.inputFilter().mode().name());
                 link.putBoolean("InputExact", connection.inputFilter().exactComponents());
+                link.putBoolean("InputIgnoreDurability", connection.inputFilter().ignoreDurability());
+                link.putBoolean("InputIgnoreNbt", connection.inputFilter().ignoreNbt());
+                link.putBoolean("InputMatchTags", connection.inputFilter().matchTags());
                 link.putString("OutputFilterMode", connection.outputFilter().mode().name());
                 link.putBoolean("OutputExact", connection.outputFilter().exactComponents());
+                link.putBoolean("OutputIgnoreDurability", connection.outputFilter().ignoreDurability());
+                link.putBoolean("OutputIgnoreNbt", connection.outputFilter().ignoreNbt());
+                link.putBoolean("OutputMatchTags", connection.outputFilter().matchTags());
                 putStrings(link, "InputItems", connection.inputFilter().items());
                 putStrings(link, "OutputItems", connection.outputFilter().items());
                 connections.add(link);
@@ -320,6 +338,7 @@ public final class RemoteTransferNetworkData extends SavedData {
             if (!entry.hasUUID("Id") || !entry.hasUUID("Owner")) continue;
             Network network = new Network(entry.getUUID("Id"), entry.getUUID("Owner"),
                     normalizeName(entry.getString("Name")));
+            java.util.Set<UUID> memberIds = new java.util.HashSet<>();
             ListTag members = entry.getList("Members", Tag.TAG_COMPOUND);
             for (int j = 0; j < members.size(); j++) {
                 CompoundTag member = members.getCompound(j);
@@ -328,20 +347,33 @@ public final class RemoteTransferNetworkData extends SavedData {
                     ResourceKey<Level> dimension = ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, dimensionId);
                     EndpointKind kind = EndpointKind.valueOf(member.getString("Kind"));
                     UUID id = member.getUUID("Id");
+                    if (memberIds.contains(id)) continue;
+                    int slotIndex = member.contains("Slot") ? member.getInt("Slot") : -1;
+                    if (slotIndex < -1) continue;
                     String blockId = member.getString("Block");
                     if (blockId.isBlank()) blockId = kind == EndpointKind.WORKSTATION
                             ? "minecraft:crafting_table" : "minecraft:chest";
-                    network.members().add(new Endpoint(id, dimension, BlockPos.of(member.getLong("Pos")), kind, blockId, member.contains("Slot") ? member.getInt("Slot") : -1, member.contains("Face") && member.getInt("Face") >= 0 && member.getInt("Face") < net.minecraft.core.Direction.values().length ? net.minecraft.core.Direction.values()[member.getInt("Face")] : null));
+                    int faceIndex = member.contains("Face") ? member.getInt("Face") : -1;
+                    if (faceIndex < -1 || faceIndex >= net.minecraft.core.Direction.values().length) continue;
+                    network.members().add(new Endpoint(id, dimension, BlockPos.of(member.getLong("Pos")),
+                            kind, blockId, slotIndex, faceIndex < 0 ? null : net.minecraft.core.Direction.values()[faceIndex]));
+                    memberIds.add(id);
                 } catch (RuntimeException ignored) {
                     // Ignore malformed entries while preserving the rest of the network.
                 }
             }
+            java.util.Set<UUID> connectionIds = new java.util.HashSet<>();
             ListTag connections = entry.getList("Connections", Tag.TAG_COMPOUND);
             for (int j = 0; j < connections.size(); j++) {
                 CompoundTag link = connections.getCompound(j);
                 try {
+                    UUID connectionId = link.getUUID("Id");
+                    UUID sourceId = link.getUUID("Source");
+                    UUID targetId = link.getUUID("Target");
+                    if (!connectionIds.add(connectionId) || !memberIds.contains(sourceId)
+                            || !memberIds.contains(targetId) || sourceId.equals(targetId)) continue;
                     network.connections().add(new Connection(
-                            link.getUUID("Id"), link.getUUID("Source"), link.getUUID("Target"),
+                            connectionId, sourceId, targetId,
                             TransferDirection.valueOf(link.getString("Direction")), link.getBoolean("Enabled"),
                             readFilter(link, "Input"), readFilter(link, "Output"),
                             !link.contains("LineVisible") || link.getBoolean("LineVisible")));
@@ -357,28 +389,40 @@ public final class RemoteTransferNetworkData extends SavedData {
                 try {
                     UUID workstation = filterTag.getUUID("Workstation");
                     int slot = filterTag.getInt("Slot");
+                    if (slot < 0 || !memberIds.contains(workstation)) continue;
                     FilterMode mode = FilterMode.valueOf(filterTag.getString("Mode"));
+                    List<String> items = getStrings(filterTag, "Items");
                     Filter filter = new Filter(mode, filterTag.getBoolean("Exact"),
-                            getStrings(filterTag, "Items"), mode != FilterMode.NONE,
+                            items, hasFilterItems(items) && mode != FilterMode.NONE,
                             filterTag.getBoolean("IgnoreDurability"), filterTag.getBoolean("IgnoreNbt"),
                             filterTag.getBoolean("MatchTags"));
                     network.slotFilters().put(Network.slotFilterKey(workstation, slot), filter);
                 } catch (RuntimeException ignored) {}
             }
+            java.util.Set<UUID> slotBindingIds = new java.util.HashSet<>();
             ListTag slotBindings = entry.getList("SlotBindings", Tag.TAG_COMPOUND);
             for (int j = 0; j < slotBindings.size(); j++) {
                 CompoundTag slot = slotBindings.getCompound(j);
                 try {
                     int face = slot.contains("TargetFace") ? slot.getInt("TargetFace") : -1;
-                    net.minecraft.core.Direction targetFace = face >= 0
-                            && face < net.minecraft.core.Direction.values().length
-                            ? net.minecraft.core.Direction.values()[face] : null;
+                    if (face < -1 || face >= net.minecraft.core.Direction.values().length) continue;
+                    net.minecraft.core.Direction targetFace = face < 0 ? null
+                            : net.minecraft.core.Direction.values()[face];
+                    UUID bindingId = slot.getUUID("Id");
+                    UUID workstationId = slot.getUUID("Workstation");
+                    UUID targetId = slot.getUUID("Target");
+                    int workstationSlot = slot.getInt("WorkstationSlot");
+                    int targetSlot = slot.contains("TargetSlot") ? slot.getInt("TargetSlot") : -1;
+                    Endpoint workstationEndpoint = network.members().stream()
+                            .filter(member -> member.id().equals(workstationId)).findFirst().orElse(null);
+                    if (!slotBindingIds.add(bindingId) || workstationEndpoint == null
+                            || workstationEndpoint.kind() != EndpointKind.WORKSTATION
+                            || !memberIds.contains(targetId) || workstationId.equals(targetId)
+                            || workstationSlot < 0 || targetSlot < -1) continue;
                     network.slotBindings().add(new SlotBinding(
-                            slot.getUUID("Id"), slot.getUUID("Workstation"),
-                            slot.getInt("WorkstationSlot"),
+                            bindingId, workstationId, workstationSlot,
                             TransferDirection.valueOf(slot.getString("Direction")),
-                            slot.getUUID("Target"), targetFace,
-                            slot.contains("TargetSlot") ? slot.getInt("TargetSlot") : -1,
+                            targetId, targetFace, targetSlot,
                             !slot.contains("Enabled") || slot.getBoolean("Enabled")));
                 } catch (RuntimeException ignored) {
                     // Ignore malformed slot bindings without losing the rest of the network.
@@ -391,9 +435,15 @@ public final class RemoteTransferNetworkData extends SavedData {
 
     private static Filter readFilter(CompoundTag tag, String prefix) {
         FilterMode mode = FilterMode.valueOf(tag.getString(prefix + "FilterMode"));
-        return new Filter(mode, tag.getBoolean(prefix + "Exact"), getStrings(tag, prefix + "Items"),
-                mode != FilterMode.NONE, tag.getBoolean(prefix + "IgnoreDurability"),
+        List<String> items = getStrings(tag, prefix + "Items");
+        return new Filter(mode, tag.getBoolean(prefix + "Exact"), items,
+                hasFilterItems(items) && mode != FilterMode.NONE, tag.getBoolean(prefix + "IgnoreDurability"),
                 tag.getBoolean(prefix + "IgnoreNbt"), tag.getBoolean(prefix + "MatchTags"));
+    }
+
+    private static boolean hasFilterItems(List<String> items) {
+        return items.stream().anyMatch(item -> item != null && !item.isBlank()
+                && !item.equals("#FILTER_PAGE#") && !item.equals("#FILTER_EMPTY#"));
     }
 
     private static void putStrings(CompoundTag tag, String key, List<String> values) {
@@ -575,7 +625,7 @@ public final class RemoteTransferNetworkData extends SavedData {
         private final List<Connection> connections = new ArrayList<>();
         private final List<SlotBinding> slotBindings = new ArrayList<>();
         private final Map<String, Filter> slotFilters = new LinkedHashMap<>();
-        private boolean memberBordersVisible = true;
+        private boolean memberBordersVisible = false;
 
         private Network(UUID id, UUID owner, String name) {
             this.id = id;

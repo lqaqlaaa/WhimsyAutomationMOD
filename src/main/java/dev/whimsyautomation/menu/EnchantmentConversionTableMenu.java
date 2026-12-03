@@ -109,6 +109,7 @@ public final class EnchantmentConversionTableMenu extends AbstractContainerMenu 
         if (machine == null || player.level().isClientSide) return false;
         if (buttonId == 0) machine.setAutoMode(!machine.isAutoMode());
         else if (buttonId >= 10 && buttonId <= 15) machine.cycleSideMode(Direction.values()[buttonId - 10]);
+        else if (buttonId == 16) machine.setFaceColorDisplayEnabled(!machine.isFaceColorDisplayEnabled());
         else return false;
         return true;
     }

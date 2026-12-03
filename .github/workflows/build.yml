@@ -1,4 +1,5 @@
 name: Build
+run-name: "WhimsyAutomation repair batch · ${{ github.ref_name }} · ${{ github.sha }}"
 
 on:
   push:
@@ -27,9 +28,43 @@ jobs:
           gradle-version: '8.10.2'
       - name: Build mod
         run: gradle --no-daemon build
+      - name: Write repair summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## WhimsyAutomation repair batch"
+            echo
+            echo "- Branch: `${GITHUB_REF_NAME}`"
+            echo "- Commit: `${GITHUB_SHA}`"
+            echo "- B06: Cap remote transfer throughput at 256 items per link per server tick."
+            echo "- B07: Exclude workstation slots already handled by matching slot bindings from legacy whole-inventory transfers."
+            echo "- B08: Validate saved member references, duplicate IDs, endpoint slots/faces, connections, slot filters and bindings."
+            echo "- B09: Default member borders to hidden on newly created networks."
+            echo "- B10: Persist and server-sync the machine six-face color-frame preference."
+            echo "- B11-B14: Use left-click for filter add/remove, Shift+left-drag for batch paint, and exclude empty placeholders from active filter rules."
+            echo "- B15-B18: Validate and derive deconstruction ingredients from server RecipeManager data, remove server execution dependence on JEI snapshots, and pass through unsupported inputs."
+            echo "- B21: Preserve ingredient component differences when grouping repeated recipe materials."
+            echo "- B25: Persist IgnoreDurability, IgnoreNbt and MatchTags for ordinary connections."
+            echo "- B26: Preserve LongCountItemStackHandler authoritative long counts in remote inventory snapshots and display them in the inventory UI."
+            echo "- B27: Respect authoritative stored long counts when planning extractor output."
+            echo "- B28: Apply vanilla adventure-mode block-use restrictions to remote-tool block interactions."
+            echo "- B22: Bound each remote inventory snapshot to 512 slots and visibly report truncation."
+            echo "- B29: Add per-owner/per-network limits for networks, members, connections, slot bindings and slot filters."
+            echo "- B20: Unchanged; the 99-item API limit remains intact."
+            echo
+            echo "## Remaining audit items"
+            echo "- B01-B05: Further transfer edge cases, refund guarantees, Sophisticated reflection compatibility and slot mapping still require targeted validation."
+            echo "- B24: JEI mod/workstation categorization and category quick filters are not implemented in this batch."
+            echo "- B22: Full server-side pagination beyond the 512-slot safety cap remains open."
+            echo "- B03: Invalid-stack refunds now retry all source slots, but a handler rejecting every slot still has no universally safe persistence fallback."
+            echo "- B28: The added check covers vanilla adventure-mode restrictions, not every third-party claim/protection system."
+            echo
+            echo "Build result: **${{ job.status }}**"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload mod jar
         uses: actions/upload-artifact@v4
         with:
-          name: whimsy-automation-1.21.1-neoforge
+          name: whimsy-automation-1.21.1-neoforge-${{ github.sha }}
           path: build/libs/*.jar
           if-no-files-found: error

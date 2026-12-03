@@ -131,15 +131,22 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
             if (!inventory.getStackInSlot(slot).isEmpty()) return true;
         return false;
     }
-    private void addToOutputPlan(List<ItemStack> plan, ItemStack incoming) {
+    private void addToOutputPlan(List<ItemStack> plan, List<ItemStack> previousPlan, ItemStack incoming) {
         if (incoming.isEmpty()) return;
         ItemStack template = incoming.copyWithCount(1);
         int limit = OversizedItemStackCodec.MAX_COUNT;
         int remaining = incoming.getCount();
-        for (ItemStack present : plan) {
+        for (int i = 0; i < plan.size(); i++) {
             if (remaining <= 0) break;
+            ItemStack present = plan.get(i);
             if (present.isEmpty() || !ItemStack.isSameItemSameComponents(present, template)) continue;
-            int room = Math.max(0, OversizedItemStackCodec.MAX_COUNT - present.getCount());
+            int baselineCount = i < previousPlan.size() ? previousPlan.get(i).getCount() : 0;
+            long storedCount = persistentOutputMode && i < previousPlan.size()
+                    ? inventory.getStoredCount(OUTPUT_START + i) : baselineCount;
+            long addedInPlan = Math.max(0L, (long) present.getCount() - baselineCount);
+            long occupied = storedCount >= OversizedItemStackCodec.MAX_COUNT
+                    ? storedCount : storedCount + addedInPlan;
+            int room = (int) Math.max(0L, (long) OversizedItemStackCodec.MAX_COUNT - occupied);
             int moved = Math.min(room, remaining);
             if (moved > 0) { present.grow(moved); remaining -= moved; }
         }
@@ -177,7 +184,7 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
             }
         }
         if (!enchantments.isEmpty()) {
-            if (combinedOutput) addToOutputPlan(plan, createCombinedBook(enchantments));
+            if (combinedOutput) addToOutputPlan(plan, previousPlan, createCombinedBook(enchantments));
             else for (Object2IntMap.Entry<Holder<Enchantment>> entry : enchantments.entrySet()) {
                 int lvl = entry.getIntValue();
                 if (lvl <= 0) continue;
@@ -186,16 +193,16 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
                         int count = Math.min(BOOK_STACK_COMPONENT_LIMIT, lvl);
                         ItemStack book = createBook(entry.getKey(), 1);
                         book.setCount(count);
-                        addToOutputPlan(plan, book);
+                        addToOutputPlan(plan, previousPlan, book);
                         lvl -= count;
                     }
-                } else addToOutputPlan(plan, createBook(entry.getKey(), lvl));
+                } else addToOutputPlan(plan, previousPlan, createBook(entry.getKey(), lvl));
             }
         }
         ItemStack stripped = input.copy();
         if (stripped.is(Items.ENCHANTED_BOOK)) stripped.remove(DataComponents.STORED_ENCHANTMENTS);
         else stripped.remove(DataComponents.ENCHANTMENTS);
-        addToOutputPlan(plan, stripped);
+        addToOutputPlan(plan, previousPlan, stripped);
         internalInventoryUpdate = true;
         try {
             inventory.resize(OUTPUT_START + Math.max(PAGE_SIZE * 10, plan.size()));
@@ -350,7 +357,7 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
 
     public int getSideMode(Direction side) { return sideModes[side.ordinal()]; }
     @Override public boolean isFaceColorDisplayEnabled() { return faceColorDisplayEnabled; }
-    @Override public void setFaceColorDisplayEnabled(boolean enabled) { faceColorDisplayEnabled = enabled; }
+    @Override public void setFaceColorDisplayEnabled(boolean enabled) { if (faceColorDisplayEnabled == enabled) return; faceColorDisplayEnabled = enabled; setChanged(); if (level != null) level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3); }
     @Override public void setSideModeForDisplay(Direction side, int mode) {
         sideModes[side.ordinal()] = Math.max(0, Math.min(2, mode));
     }
@@ -784,11 +791,13 @@ public final class EnchantmentExtractorBlockEntity extends BlockEntity implement
         tag.putBoolean("AutoExtractionPaused", autoExtractionPaused);
         tag.putBoolean("PersistentOutputMode", persistentOutputMode);
         tag.putIntArray("SideModes", sideModes);
+        tag.putBoolean("FaceColorDisplayEnabled", faceColorDisplayEnabled);
     }
 
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
+        faceColorDisplayEnabled = !tag.contains("FaceColorDisplayEnabled") || tag.getBoolean("FaceColorDisplayEnabled");
         if (tag.contains("OversizedInventory")) {
             CompoundTag oversized = tag.getCompound("OversizedInventory");
             inventory.resize(Math.max(OUTPUT_START + PAGE_SIZE * 10, oversized.getInt("Size")));

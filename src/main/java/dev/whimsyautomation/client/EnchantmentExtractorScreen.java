@@ -289,6 +289,7 @@ public final class EnchantmentExtractorScreen extends AbstractContainerScreen<En
             }
             } else if (action == 6) {
                 showFaceColors = !showFaceColors;
+                send(16);
                 syncFaceColorDisplayPreference();
             }
             return true;

@@ -87,6 +87,10 @@ public final class RemoteTransferToolItem extends Item {
 
         Level level = context.getLevel();
         var pos = context.getClickedPos();
+        if (!player.mayUseItemAt(pos, context.getClickedFace(), context.getItemInHand())) {
+            player.displayClientMessage(Component.literal("当前游戏模式不允许在此方块上使用远程传输工具。"), true);
+            return InteractionResult.SUCCESS;
+        }
         RemoteTransferSelection.Pending pending = RemoteTransferSelection.get(player.getUUID());
         RemoteTransferNetworkData data = RemoteTransferNetworkData.get(player.server);
         var activeId = RemoteTransferSelection.activeNetwork(player.getUUID());

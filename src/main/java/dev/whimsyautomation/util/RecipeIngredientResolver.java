@@ -58,7 +58,7 @@ public final class RecipeIngredientResolver {
     private static String canonicalKey(Ingredient ingredient) {
         TreeSet<String> ids = new TreeSet<>();
         for (ItemStack stack : ingredient.getItems()) {
-            if (!stack.isEmpty()) ids.add(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+            if (!stack.isEmpty()) ids.add(BuiltInRegistries.ITEM.getKey(stack.getItem()) + "|" + stack.getComponents());
         }
         return String.join("|", ids);
     }

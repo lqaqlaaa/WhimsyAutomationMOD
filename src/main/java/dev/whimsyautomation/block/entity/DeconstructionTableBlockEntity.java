@@ -137,19 +137,28 @@ public final class DeconstructionTableBlockEntity extends BlockEntity implements
     }
 
     public void cacheJeiRecipeSnapshot(String recipeId, ItemStack output, List<List<ItemStack>> groups, ItemStack forInput) {
-        if (recipeId == null || recipeId.isBlank() || output == null || output.isEmpty()
-                || groups == null || groups.isEmpty() || forInput == null || forInput.isEmpty()) return;
+        if (level == null || level.isClientSide || recipeId == null || recipeId.isBlank()
+                || forInput == null || forInput.isEmpty()) return;
+        RecipeHolder<?> holder = findRecipe(recipeId);
+        if (holder == null) return;
+        ItemStack authoritativeOutput = holder.value().getResultItem(level.registryAccess());
+        if (!matchesRecipeOutput(authoritativeOutput, forInput)) return;
+
+        List<List<ItemStack>> authoritativeGroups = new ArrayList<>();
+        for (var group : dev.whimsyautomation.util.RecipeIngredientResolver.getGroups(holder.value())) {
+            List<ItemStack> options = java.util.Arrays.stream(group.ingredient().getItems())
+                    .filter(stack -> !stack.isEmpty()).map(ItemStack::copy).toList();
+            if (options.isEmpty()) continue;
+            authoritativeGroups.add(options);
+        }
+        if (authoritativeGroups.isEmpty()) return;
         if (jeiSnapshotInput.isEmpty() || !ItemStack.isSameItemSameComponents(jeiSnapshotInput, forInput)) {
             jeiRecipeSnapshots.clear();
             jeiRecipeOutputs.clear();
             jeiSnapshotInput = forInput.copyWithCount(1);
         }
-        List<List<ItemStack>> copy = groups.stream()
-                .map(group -> group.stream().filter(stack -> !stack.isEmpty()).map(ItemStack::copy).toList())
-                .toList();
-        if (copy.stream().anyMatch(List::isEmpty)) return;
-        jeiRecipeSnapshots.put(recipeId, copy);
-        jeiRecipeOutputs.put(recipeId, output.copyWithCount(1));
+        jeiRecipeSnapshots.put(recipeId, List.copyOf(authoritativeGroups));
+        jeiRecipeOutputs.put(recipeId, authoritativeOutput.copyWithCount(1));
         setChanged();
     }
 
@@ -230,7 +239,7 @@ public final class DeconstructionTableBlockEntity extends BlockEntity implements
 
     public int getSideMode(Direction side) { return sideModes[side.ordinal()]; }
     @Override public boolean isFaceColorDisplayEnabled() { return faceColorDisplayEnabled; }
-    @Override public void setFaceColorDisplayEnabled(boolean enabled) { faceColorDisplayEnabled = enabled; }
+    @Override public void setFaceColorDisplayEnabled(boolean enabled) { if (faceColorDisplayEnabled == enabled) return; faceColorDisplayEnabled = enabled; setChanged(); if (level != null) level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3); }
     @Override public void setSideModeForDisplay(Direction side, int mode) {
         sideModes[side.ordinal()] = Math.max(0, Math.min(2, mode));
     }
@@ -282,41 +291,60 @@ public final class DeconstructionTableBlockEntity extends BlockEntity implements
         return null;
     }
 
+    private RecipeHolder<?> findMatchingRecipe(ItemStack input) {
+        if (level == null || input.isEmpty()) return null;
+        return level.getRecipeManager().getRecipes().stream()
+                .filter(holder -> matchesRecipeOutput(
+                        holder.value().getResultItem(level.registryAccess()), input))
+                .sorted(java.util.Comparator.comparing(holder -> holder.id().toString()))
+                .findFirst().orElse(null);
+    }
+
     private void processOneItem(boolean automatic) {
         if (level == null) return;
         ItemStack input = inventory.getStackInSlot(0);
         if (input.isEmpty()) return;
 
-        // The JEI material preview is the sole source of dismantling results.
-        // No RecipeManager lookup or output/input matching is performed here.
+        // RecipeManager is authoritative on the server. The JEI client snapshot
+        // is only a display cache and is never used to decide dismantling outputs.
         String chosenId = !lockedRecipe.isEmpty() ? lockedRecipe : selectedRecipe;
-        List<List<ItemStack>> jeiGroups = getJeiRecipeSnapshot(chosenId);
-
-        // If no recipe has ever been selected, use the same deterministic
-        // first recipe order as the menu (recipe IDs are sorted there).
-        // Never depend on HashMap iteration order: it can disagree with the
-        // recipe currently shown in the preview.
-        if (jeiGroups.isEmpty() && !jeiRecipeSnapshots.isEmpty()
-                && (chosenId.isEmpty() || !jeiRecipeSnapshots.containsKey(chosenId))) {
-            String firstId = jeiRecipeSnapshots.keySet().stream().sorted().findFirst().orElse("");
-            if (!firstId.isEmpty()) {
-                chosenId = firstId;
-                jeiGroups = jeiRecipeSnapshots.getOrDefault(firstId, List.of());
-                if (lockedRecipe.isEmpty()) selectedRecipe = chosenId;
+        RecipeHolder<?> recipe = chosenId.isBlank() ? null : findRecipe(chosenId);
+        if (recipe != null && !matchesRecipeOutput(
+                recipe.value().getResultItem(level.registryAccess()), input)) recipe = null;
+        if (recipe == null && chosenId.isBlank() && lockedRecipe.isEmpty()) {
+            recipe = findMatchingRecipe(input);
+            if (recipe != null) {
+                chosenId = recipe.id().toString();
+                selectedRecipe = chosenId;
             }
         }
-        if (jeiGroups.isEmpty()) return;
+        if (recipe == null) {
+            // A locked recipe must never silently process a different item.
+            // Unlocked items with no server recipe are passed through unchanged.
+            if (lockedRecipe.isEmpty() && findMatchingRecipe(input) == null) passThroughInput(input);
+            return;
+        }
+
+        List<dev.whimsyautomation.util.RecipeIngredientResolver.IngredientGroup> recipeGroups =
+                dev.whimsyautomation.util.RecipeIngredientResolver.getGroups(recipe.value());
+        if (recipeGroups.isEmpty()) {
+            if (lockedRecipe.isEmpty()) passThroughInput(input);
+            return;
+        }
 
         int processedItems = Math.min(input.getCount(), 64);
         if (processedItems <= 0) return;
 
         List<ItemStack> recoveredPerBatch = new ArrayList<>();
-        for (int groupIndex = 0; groupIndex < jeiGroups.size(); groupIndex++) {
-            List<ItemStack> options = jeiGroups.get(groupIndex);
+        for (int groupIndex = 0; groupIndex < recipeGroups.size(); groupIndex++) {
+            var group = recipeGroups.get(groupIndex);
+            List<ItemStack> options = java.util.Arrays.stream(group.ingredient().getItems())
+                    .filter(stack -> !stack.isEmpty()).toList();
             if (options.isEmpty()) continue;
             int variant = Math.floorMod(getIngredientVariant(chosenId, groupIndex), options.size());
-            ItemStack displayed = options.get(variant).copy();
-            if (!displayed.isEmpty()) recoveredPerBatch.add(displayed);
+            ItemStack selected = options.get(variant).copy();
+            selected.setCount(group.count());
+            recoveredPerBatch.add(selected);
         }
 
         // Enchantments travel with each dismantled item and are returned as books.
@@ -330,7 +358,10 @@ public final class DeconstructionTableBlockEntity extends BlockEntity implements
             book.set(DataComponents.STORED_ENCHANTMENTS, stored.toImmutable());
             recoveredPerBatch.add(book);
         }
-        if (recoveredPerBatch.isEmpty()) return;
+        if (recoveredPerBatch.isEmpty()) {
+            if (lockedRecipe.isEmpty()) passThroughInput(input);
+            return;
+        }
 
         List<ItemStack> outputPlan = new ArrayList<>(Math.max(27, inventory.getSlots() - OUTPUT_START));
         for (int slot = OUTPUT_START; slot < inventory.getSlots(); slot++) {
@@ -504,11 +535,13 @@ public final class DeconstructionTableBlockEntity extends BlockEntity implements
         for (var entry : jeiRecipeOutputs.entrySet()) jeiOutputs.put(entry.getKey(), entry.getValue().save(registries));
         tag.put("JeiRecipeOutputs", jeiOutputs);
         tag.putIntArray("SideModes", sideModes);
+        tag.putBoolean("FaceColorDisplayEnabled", faceColorDisplayEnabled);
     }
 
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
+        faceColorDisplayEnabled = !tag.contains("FaceColorDisplayEnabled") || tag.getBoolean("FaceColorDisplayEnabled");
         if (tag.contains("OversizedInventory")) {
             CompoundTag oversized = tag.getCompound("OversizedInventory");
             inventory.resize(Math.max(OUTPUT_START + PAGE_SIZE * 10, oversized.getInt("Size")));

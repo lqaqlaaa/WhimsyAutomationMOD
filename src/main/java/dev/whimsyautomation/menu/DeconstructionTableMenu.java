@@ -530,6 +530,7 @@ public final class DeconstructionTableMenu extends AbstractContainerMenu {
             return true;
         }
         if (buttonId >= 10 && buttonId <= 15) { machine.cycleSideMode(Direction.values()[buttonId - 10]); return true; }
+        if (buttonId == 16) { machine.setFaceColorDisplayEnabled(!machine.isFaceColorDisplayEnabled()); return true; }
         if (buttonId >= 1000) {
             int encoded = buttonId - 1000;
             int group = encoded / 32768;

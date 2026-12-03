@@ -225,6 +225,7 @@ public final class EnchantmentConversionTableScreen extends AbstractContainerScr
             }
             } else if (action == 6) {
                 showFaceColors = !showFaceColors;
+                sendButton(16);
                 syncFaceColorDisplayPreference();
             }
             return true;

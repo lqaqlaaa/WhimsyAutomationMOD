@@ -304,6 +304,7 @@ public final class DeconstructionTableScreen extends AbstractContainerScreen<Dec
             }
         } else if (action == 6) {
             showFaceColors = !showFaceColors;
+            send(16);
             syncFaceColorDisplayPreference();
         }
         return true;

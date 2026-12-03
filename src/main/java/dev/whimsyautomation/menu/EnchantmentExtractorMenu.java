@@ -300,6 +300,7 @@ public final class EnchantmentExtractorMenu extends AbstractContainerMenu {
             return true;
         }
         if (buttonId >= 10 && buttonId <= 15) { machine.cycleSideMode(net.minecraft.core.Direction.values()[buttonId - 10]); return true; }
+        if (buttonId == 16) { machine.setFaceColorDisplayEnabled(!machine.isFaceColorDisplayEnabled()); return true; }
         if (buttonId == 0) machine.setAutoMode(!machine.isAutoMode());
         else if (buttonId == 1) machine.processOnce();
         else if (buttonId == 2) machine.setOutputMode((machine.getOutputMode() + 1) % 3);

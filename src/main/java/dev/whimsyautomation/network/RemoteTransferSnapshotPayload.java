@@ -16,6 +16,7 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import java.util.UUID;
 
 public record RemoteTransferSnapshotPayload(CompoundTag data) implements CustomPacketPayload {
+    private static final int MAX_INVENTORY_SNAPSHOT_SLOTS = 512;
     public static final Type<RemoteTransferSnapshotPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath("whimsy_automation", "remote_transfer_snapshot"));
     public static final StreamCodec<RegistryFriendlyByteBuf, RemoteTransferSnapshotPayload> STREAM_CODEC =
@@ -156,9 +157,12 @@ public record RemoteTransferSnapshotPayload(CompoundTag data) implements CustomP
                     inventory.putBoolean("Storage", true);
                     inventory.putUUID("Member", member.id());
                     inventory.putString("Block", member.blockId());
-                    int[] menuX = new int[handler.getSlots()];
-                    int[] menuY = new int[handler.getSlots()];
-                    boolean[] menuMapped = new boolean[handler.getSlots()];
+                    int snapshotSlots = Math.min(handler.getSlots(), MAX_INVENTORY_SNAPSHOT_SLOTS);
+                    inventory.putInt("TotalSlots", handler.getSlots());
+                    inventory.putBoolean("Truncated", handler.getSlots() > snapshotSlots);
+                    int[] menuX = new int[snapshotSlots];
+                    int[] menuY = new int[snapshotSlots];
+                    boolean[] menuMapped = new boolean[snapshotSlots];
                     if (!(blockEntity instanceof dev.whimsyautomation.remote.RemoteTransferInventoryProvider)
                             && blockEntity instanceof MenuProvider provider) {
                         try {
@@ -172,7 +176,7 @@ public record RemoteTransferSnapshotPayload(CompoundTag data) implements CustomP
                                     } else if (menuSlot.container == blockEntity) {
                                         inventoryIndex = menuSlot.getContainerSlot();
                                     }
-                                    if (inventoryIndex >= 0 && inventoryIndex < handler.getSlots()) {
+                                    if (inventoryIndex >= 0 && inventoryIndex < snapshotSlots) {
                                         menuX[inventoryIndex] = menuSlot.x;
                                         menuY[inventoryIndex] = menuSlot.y;
                                         menuMapped[inventoryIndex] = true;
@@ -184,17 +188,21 @@ public record RemoteTransferSnapshotPayload(CompoundTag data) implements CustomP
                             // case the generic indexed layout below remains available.
                         }
                     }
-                    boolean completeMenuLayout = handler.getSlots() > 0;
+                    boolean completeMenuLayout = snapshotSlots > 0;
                     for (boolean mapped : menuMapped) completeMenuLayout &= mapped;
                     inventory.putBoolean("MenuLayout", completeMenuLayout);
                     net.minecraft.nbt.ListTag slots = new net.minecraft.nbt.ListTag();
-                    for (int i = 0; i < handler.getSlots(); i++) {
+                    for (int i = 0; i < snapshotSlots; i++) {
                         net.minecraft.world.item.ItemStack stack = handler.getStackInSlot(i);
                         CompoundTag slot = new CompoundTag();
                         slot.putInt("Index", i);
                         slot.putString("Item", stack.isEmpty() ? "" :
                                 net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
-                        slot.putInt("Count", stack.getCount());
+                        if (handler instanceof dev.whimsyautomation.util.LongCountItemStackHandler longHandler) {
+                            slot.putLong("Count", longHandler.getStoredCount(i));
+                        } else {
+                            slot.putLong("Count", stack.getCount());
+                        }
                         boolean inputRole = false;
                         boolean outputRole = false;
                         String blockId = member.blockId();

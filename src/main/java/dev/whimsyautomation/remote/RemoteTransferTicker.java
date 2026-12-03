@@ -34,7 +34,7 @@ import org.slf4j.Logger;
  */
 @EventBusSubscriber(modid = WhimsyAutomation.MOD_ID, bus = EventBusSubscriber.Bus.GAME)
 public final class RemoteTransferTicker {
-    private static final int MAX_ITEMS_PER_LINK_PER_TICK = Integer.MAX_VALUE;
+    private static final int MAX_ITEMS_PER_LINK_PER_TICK = 256;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Set<String> INVALID_STACK_WARNINGS = new HashSet<>();
     private static final Set<String> NORMALIZED_STACK_LIMIT_WARNINGS = new HashSet<>();
@@ -68,9 +68,9 @@ public final class RemoteTransferTicker {
                 if (source == null || target == null) continue;
 
                 if (connection.direction() == RemoteTransferNetworkData.TransferDirection.OUTPUT) {
-                    transfer(server, source, target, connection.outputFilter(), connection.inputFilter());
+                    transferLegacy(server, network, source, target, connection.outputFilter(), connection.inputFilter());
                 } else if (connection.direction() == RemoteTransferNetworkData.TransferDirection.INPUT) {
-                    transfer(server, target, source, connection.inputFilter(), connection.outputFilter());
+                    transferLegacy(server, network, target, source, connection.inputFilter(), connection.outputFilter());
                 } else {
                     // Do not immediately pull back items just inserted in the
                     // opposite direction during the same tick.
@@ -111,11 +111,44 @@ public final class RemoteTransferTicker {
         }
     }
 
+    private static void transferLegacy(MinecraftServer server,
+                                        RemoteTransferNetworkData.Network network,
+                                        RemoteTransferNetworkData.Endpoint source,
+                                        RemoteTransferNetworkData.Endpoint target,
+                                        RemoteTransferNetworkData.Filter sourceFilter,
+                                        RemoteTransferNetworkData.Filter targetFilter) {
+        Set<Integer> excludedSourceSlots = new HashSet<>();
+        Set<Integer> excludedTargetSlots = new HashSet<>();
+        for (RemoteTransferNetworkData.SlotBinding binding : network.slotBindings()) {
+            if (!binding.enabled()) continue;
+            if (binding.direction() == RemoteTransferNetworkData.TransferDirection.OUTPUT
+                    && binding.workstationMember().equals(source.id())
+                    && binding.targetMember().equals(target.id())) {
+                excludedSourceSlots.add(binding.workstationSlot());
+            } else if (binding.direction() == RemoteTransferNetworkData.TransferDirection.INPUT
+                    && binding.workstationMember().equals(target.id())
+                    && binding.targetMember().equals(source.id())) {
+                excludedTargetSlots.add(binding.workstationSlot());
+            }
+        }
+        transfer(server, source, target, sourceFilter, targetFilter, excludedSourceSlots, excludedTargetSlots);
+    }
+
     private static void transfer(MinecraftServer server,
                                  RemoteTransferNetworkData.Endpoint source,
                                  RemoteTransferNetworkData.Endpoint target,
                                  RemoteTransferNetworkData.Filter sourceFilter,
                                  RemoteTransferNetworkData.Filter targetFilter) {
+        transfer(server, source, target, sourceFilter, targetFilter, Set.of(), Set.of());
+    }
+
+    private static void transfer(MinecraftServer server,
+                                 RemoteTransferNetworkData.Endpoint source,
+                                 RemoteTransferNetworkData.Endpoint target,
+                                 RemoteTransferNetworkData.Filter sourceFilter,
+                                 RemoteTransferNetworkData.Filter targetFilter,
+                                 Set<Integer> excludedSourceSlots,
+                                 Set<Integer> excludedTargetSlots) {
         ServerLevel sourceLevel = server.getLevel(source.dimension());
         ServerLevel targetLevel = server.getLevel(target.dimension());
         if (sourceLevel == null || targetLevel == null
@@ -126,9 +159,11 @@ public final class RemoteTransferTicker {
 
         int remainingBudget = MAX_ITEMS_PER_LINK_PER_TICK;
         int firstSourceSlot = getFirstHandlerSlot(sourceHandler, source);
+        int sourceOffset = getHandlerSlotOffset(sourceHandler);
         int lastSourceSlot = source.slotIndex() >= 0 ? firstSourceSlot + 1 : sourceHandler.getSlots();
         if (lastSourceSlot > sourceHandler.getSlots()) return;
         for (int slot = firstSourceSlot; slot < lastSourceSlot && remainingBudget > 0; slot++) {
+            if (excludedSourceSlots.contains(slot - sourceOffset)) continue;
             ItemStack offered = sourceHandler.getStackInSlot(slot);
             if (offered.isEmpty() || !sourceFilter.allows(offered)) continue;
             // Keep every ordinary ItemStack crossing a capability boundary within
@@ -148,6 +183,7 @@ public final class RemoteTransferTicker {
             if (targetHandler == null) continue;
 
             int firstTargetSlot = getFirstHandlerSlot(targetHandler, target);
+            int targetOffset = getHandlerSlotOffset(targetHandler);
             int lastTargetSlot = target.slotIndex() >= 0 ? firstTargetSlot + 1 : targetHandler.getSlots();
             if (lastTargetSlot > targetHandler.getSlots()) continue;
 
@@ -159,6 +195,7 @@ public final class RemoteTransferTicker {
             for (int targetSlot = firstTargetSlot;
                  targetSlot < lastTargetSlot && accepted < Math.min(simulated.getCount(), remainingBudget);
                  targetSlot++) {
+                if (excludedTargetSlots.contains(targetSlot - targetOffset)) continue;
                 ItemStack present = targetHandler.getStackInSlot(targetSlot);
                 if (!present.isEmpty() && !ItemStack.isSameItemSameComponents(present, simulated)) continue;
                 int baseSlotLimit = Math.max(0, targetHandler.getSlotLimit(targetSlot));
@@ -170,8 +207,15 @@ public final class RemoteTransferTicker {
                         Math.min(simulated.getCount() - accepted, remainingBudget - accepted));
                 if (batch <= 0) continue;
                 ItemStack offeredBatch = simulated.copyWithCount(batch);
-                ItemStack remainder = RemoteTransferInsertion.insert(targetHandler, targetSlot, offeredBatch, true);
-                accepted += batch - remainder.getCount();
+                try {
+                    ItemStack remainder = RemoteTransferInsertion.insert(targetHandler, targetSlot, offeredBatch, true);
+                    accepted += Math.max(0, Math.min(batch, batch - remainder.getCount()));
+                } catch (RuntimeException exception) {
+                    LOGGER.error("Remote transfer target simulation failed; skipping link without extracting items. source={} target={} slot={}",
+                            source.pos(), target.pos(), targetSlot, exception);
+                    accepted = 0;
+                    break;
+                }
             }
             if (accepted <= 0) continue;
 
@@ -181,16 +225,18 @@ public final class RemoteTransferTicker {
             if (notInserted.isEmpty()) {
                 LOGGER.error("Remote transfer extracted an item that cannot be serialized after normalization; "
                         + "source={} target={} slot={}", source.pos(), target.pos(), slot);
-                ItemStack refund = sourceHandler.insertItem(slot, extracted, false);
+                ItemStack refund = refundToSource(sourceHandler, slot, extracted);
                 if (!refund.isEmpty()) {
-                    LOGGER.error("Source handler rejected the refund of an invalid extracted stack: {}",
-                            refund.getItem());
+                    LOGGER.error("CRITICAL: every source slot rejected refund of an invalid extracted stack; "
+                            + "the stack cannot be safely serialized for item-entity fallback. source={} slot={} item={}",
+                            source.pos(), slot, BuiltInRegistries.ITEM.getKey(refund.getItem()));
                 }
                 continue;
             }
             int insertedTotal = 0;
             for (int targetSlot = firstTargetSlot;
                  targetSlot < lastTargetSlot && !notInserted.isEmpty(); targetSlot++) {
+                if (excludedTargetSlots.contains(targetSlot - targetOffset)) continue;
                 ItemStack present = targetHandler.getStackInSlot(targetSlot);
                 if (!present.isEmpty() && !ItemStack.isSameItemSameComponents(present, notInserted)) continue;
                 int baseSlotLimit = Math.max(0, targetHandler.getSlotLimit(targetSlot));
@@ -201,8 +247,24 @@ public final class RemoteTransferTicker {
                 int batch = Math.min(free, Math.min(batchLimit, notInserted.getCount()));
                 if (batch <= 0) continue;
                 ItemStack batchStack = notInserted.copyWithCount(batch);
-                ItemStack remainder = RemoteTransferInsertion.insert(targetHandler, targetSlot, batchStack, false);
-                int inserted = batch - remainder.getCount();
+                long targetCountBefore = getAuthoritativeSlotCount(targetHandler, targetSlot, notInserted);
+                ItemStack remainder;
+                try {
+                    remainder = RemoteTransferInsertion.insert(targetHandler, targetSlot, batchStack, false);
+                } catch (RuntimeException exception) {
+                    long targetCountAfter = getAuthoritativeSlotCount(targetHandler, targetSlot, notInserted);
+                    int insertedBeforeFailure = (int) Math.min(batch,
+                            Math.max(0L, targetCountAfter - targetCountBefore));
+                    if (insertedBeforeFailure > 0) {
+                        insertedTotal += insertedBeforeFailure;
+                        if (insertedBeforeFailure >= notInserted.getCount()) notInserted = ItemStack.EMPTY;
+                        else notInserted.shrink(insertedBeforeFailure);
+                    }
+                    LOGGER.error("Remote transfer target insertion failed after source extraction; measured {} accepted items before failure, remaining items will be refunded. source={} target={} slot={}",
+                            insertedBeforeFailure, source.pos(), target.pos(), targetSlot, exception);
+                    break;
+                }
+                int inserted = Math.max(0, Math.min(batch, batch - remainder.getCount()));
                 insertedTotal += inserted;
                 if (inserted >= notInserted.getCount()) notInserted = ItemStack.EMPTY;
                 else if (inserted > 0) notInserted.shrink(inserted);
@@ -210,7 +272,7 @@ public final class RemoteTransferTicker {
             // If a handler changed between simulation and execution, put any
             // unexpected remainder back into its original source slot.
             if (!notInserted.isEmpty()) {
-                ItemStack refund = sourceHandler.insertItem(slot, notInserted, false);
+                ItemStack refund = refundToSource(sourceHandler, slot, notInserted);
                 if (!refund.isEmpty()) {
                     sourceLevel.addFreshEntity(new net.minecraft.world.entity.item.ItemEntity(
                             sourceLevel, source.pos().getX() + 0.5, source.pos().getY() + 0.5,
@@ -219,6 +281,27 @@ public final class RemoteTransferTicker {
             }
             remainingBudget -= insertedTotal;
         }
+    }
+
+    private static long getAuthoritativeSlotCount(IItemHandler handler, int slot, ItemStack expected) {
+        if (handler instanceof dev.whimsyautomation.util.LongCountItemStackHandler longHandler) {
+            ItemStack template = longHandler.getStoredTemplate(slot);
+            return !template.isEmpty() && ItemStack.isSameItemSameComponents(template, expected)
+                    ? longHandler.getStoredCount(slot) : 0L;
+        }
+        ItemStack present = handler.getStackInSlot(slot);
+        return !present.isEmpty() && ItemStack.isSameItemSameComponents(present, expected)
+                ? present.getCount() : 0L;
+    }
+
+    private static ItemStack refundToSource(IItemHandler sourceHandler, int preferredSlot, ItemStack stack) {
+        if (stack.isEmpty()) return ItemStack.EMPTY;
+        ItemStack remainder = sourceHandler.insertItem(preferredSlot, stack, false);
+        for (int slot = 0; slot < sourceHandler.getSlots() && !remainder.isEmpty(); slot++) {
+            if (slot == preferredSlot) continue;
+            remainder = sourceHandler.insertItem(slot, remainder, false);
+        }
+        return remainder;
     }
 
     /**

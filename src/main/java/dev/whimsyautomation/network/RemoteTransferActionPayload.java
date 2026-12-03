@@ -73,8 +73,10 @@ public record RemoteTransferActionPayload(int action, UUID networkId, UUID first
                                         java.nio.charset.StandardCharsets.UTF_8));
                             }
                         }
+                        boolean hasFilterItems = entries.stream().anyMatch(entry ->
+                                !entry.isBlank() && !entry.equals("#FILTER_PAGE#") && !entry.equals("#FILTER_EMPTY#"));
                         var filter = new RemoteTransferNetworkData.Filter(mode, true, entries,
-                                !entries.isEmpty() && mode != RemoteTransferNetworkData.FilterMode.NONE,
+                                hasFilterItems && mode != RemoteTransferNetworkData.FilterMode.NONE,
                                 (flags & 2) == 0, (flags & 8) == 0, (flags & 4) != 0);
                         data.setSlotFilter(p.networkId(), p.firstId(), p.value(), filter);
                     } catch (RuntimeException ignored) {
@@ -82,8 +84,12 @@ public record RemoteTransferActionPayload(int action, UUID networkId, UUID first
                     }
                 }
             }
-            case 1 -> data.createNetwork(player.getUUID(), p.text().isBlank()
-                    ? "新建网络" : p.text());
+            case 1 -> {
+                if (data.createNetwork(player.getUUID(), p.text().isBlank()
+                        ? "新建网络" : p.text()) == null) {
+                    player.displayClientMessage(Component.literal("已达到每位玩家最多 32 个网络的上限。"), true);
+                }
+            }
             case 2 -> {
                 if (owned(data, p.networkId(), player)) data.renameNetwork(p.networkId(), p.text());
             }
